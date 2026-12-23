@@ -316,11 +316,20 @@ void opal_reboot(void)
 {
     if (!opal_available()) return;
 
-    // The firmware may need to be polled before it acts on the request.
-    for (int i = 0; i < 1000; i++) {
-        int64_t status = opal_call(0, 0, 0, 0, 0, 0, 0, OPAL_CEC_REBOOT);
-        if (status != OPAL_SUCCESS && status != OPAL_BUSY && status != OPAL_BUSY_EVENT) {
-            return;
+    // Ask until the firmware accepts the request, and then only once: for
+    // every request it accepts, it queues another message to the service
+    // processor, and an OPAL that is asked again and again overflows that
+    // queue. After that, poll so that the firmware can get the message out,
+    // and wait for the service processor to restart us.
+    bool accepted = false;
+    for (int i = 0; i < 3000; i++) {
+        if (!accepted) {
+            int64_t status = opal_call(0, 0, 0, 0, 0, 0, 0, OPAL_CEC_REBOOT);
+            if (status == OPAL_SUCCESS) {
+                accepted = true;
+            } else if (status != OPAL_BUSY && status != OPAL_BUSY_EVENT) {
+                return;
+            }
         }
         opal_poll_events();
         usleep(10000);
