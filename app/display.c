@@ -197,6 +197,8 @@ void display_init(void)
     prints(ROW_FOOTER, 74, ".la64");
 #elif defined (__aarch64__)
     prints(ROW_FOOTER, 74, ".arm64");
+#elif defined (__powerpc64__)
+    prints(ROW_FOOTER, 74, ".ppc64");
 #endif
 
     set_foreground_colour(palette.foreground);
@@ -205,8 +207,9 @@ void display_init(void)
     if (cpu_model) {
         display_cpu_model(cpu_model);
     }
-#if defined(__aarch64__)
-    // Generic timer does not run at CPU clock. Use the PMU instead
+#if defined(__aarch64__) || defined(__powerpc64__)
+    // The generic timer (AArch64) or timebase (PowerPC) does not run at the
+    // CPU clock. Use the PMU (AArch64) or the device tree (PowerPC) instead.
     if (cpu_clk_mhz) {
         display_cpu_clk((int)cpu_clk_mhz);
     }
@@ -509,7 +512,12 @@ void display_temperature(void)
 
     if (enable_temp_ram) {
         // Display RAM Temperature (DDR5+ Only) - LA64 unsupported yet
+#if defined(__powerpc64__)
+        // The firmware reads the temperatures for us, whatever the memory type.
+        {
+#else
         if (dmi_memory_device_type == DMI_DDR5 && !strstr(cpuid_info.vendor_id.str, "Loongson")) {
+#endif
 
             for (int i = 0; i < MAX_SPD_SLOT; i++) {
 
@@ -601,6 +609,17 @@ static void handle_input(void)
       case '\n':
         scroll_wait = false;
         break;
+#if defined(__powerpc64__)
+      case 0x0c:
+        // Ctrl-L from a serial console: redraw everything, as the terminal
+        // may have been resized, cleared, or attached part way through. This
+        // is only done where the serial console may be the only display.
+        if (enable_tty) {
+            tty_send_string(TTY_CLEAR_SCREEN TTY_DISABLE_CURSOR);
+            tty_full_redraw();
+        }
+        break;
+#endif
       default:
         break;
     }
@@ -635,6 +654,14 @@ void scroll(void)
         if (test_is_primary_context_master(smp_my_cpu_num())) {
             if (scroll_lock) {
                 display_footer_message("<Enter> Single step     ");
+#if defined(__powerpc64__)
+                // We may wait here before anything has been sent to the
+                // serial console, which may be the only display, so show
+                // what we are waiting for.
+                if (enable_tty) {
+                    tty_full_redraw();
+                }
+#endif
             }
             scroll_wait = true;
             do {
@@ -913,9 +940,23 @@ void do_trace(int my_cpu, const char *fmt, ...)
     // The trace writes the screen: lock order error_mutex, then ui_mutex.
     spin_lock(error_mutex);
     spin_lock(ui_mutex);
+#if defined(__powerpc64__)
+    bool scrolled = (scroll_message_row == ROW_SCROLL_B);
+#endif
     scroll();
     printi(scroll_message_row, 0, my_cpu, 2, false, false);
     vprintf(scroll_message_row, 4, fmt, args);
+#if defined(__powerpc64__)
+    if (enable_tty) {
+        // Nothing else sends the trace to the serial console, which may be
+        // the only display here.
+        if (scrolled) {
+            tty_send_region(ROW_SCROLL_T, 0, ROW_FOOTER, SCREEN_WIDTH - 1);
+        } else {
+            tty_send_region(scroll_message_row, 0, scroll_message_row, SCREEN_WIDTH - 1);
+        }
+    }
+#endif
     spin_unlock(ui_mutex);
     spin_unlock(error_mutex);
     va_end(args);

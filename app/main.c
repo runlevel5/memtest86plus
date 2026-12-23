@@ -43,6 +43,10 @@
 #include "timers.h"
 #include "vmem.h"
 
+#if defined(__powerpc64__)
+#include "fdtsetup.h"
+#endif
+
 #include "unistd.h"
 
 #include "badram.h"
@@ -263,7 +267,7 @@ static void run_at(uintptr_t addr, int my_cpu)
             memcpy((void *)(addr + locals_offset), (void *)(_start + locals_offset), LOCALS_SIZE);
             locals_offset += AP_STACK_SIZE;
         }
-#if defined(__aarch64__)
+#if defined(__aarch64__) || defined(__powerpc64__)
         // Make the copied code visible to instruction fetch.
         cache_sync_code_range((void *)addr, (void *)(addr + (_stacks - _start)));
 #endif
@@ -278,6 +282,10 @@ static void run_at(uintptr_t addr, int my_cpu)
 #elif defined(__aarch64__)
     // Discard any instructions speculatively fetched before the I-cache invalidation.
     __asm__ __volatile__("isb");
+    ((void (*)(void))new_start_addr)();
+#elif defined(__powerpc64__)
+    // Discard any instructions fetched before the I-cache invalidation.
+    __asm__ __volatile__("isync");
     ((void (*)(void))new_start_addr)();
 #else
     ((void (*)(void))new_start_addr)(); // Formerly a non-portable construct: goto *new_start_addr;
@@ -298,7 +306,7 @@ static void relocate_to(uintptr_t addr)
         memset((void *)(addr + locals_offset), 0, LOCALS_SIZE);
         locals_offset += AP_STACK_SIZE;
     }
-#if defined(__aarch64__)
+#if defined(__aarch64__) || defined(__powerpc64__)
     // Make the copied code visible to instruction fetch.
     cache_sync_code_range((void *)addr, (void *)(addr + (_stacks - _start)));
 #endif
@@ -311,6 +319,10 @@ static void relocate_to(uintptr_t addr)
 #elif defined(__aarch64__)
     // Discard any instructions speculatively fetched before the I-cache invalidation.
     __asm__ __volatile__("isb");
+    ((void (*)(void))new_start_addr)();
+#elif defined(__powerpc64__)
+    // Discard any instructions fetched before the I-cache invalidation.
+    __asm__ __volatile__("isync");
     ((void (*)(void))new_start_addr)();
 #else
     ((void (*)(void))new_start_addr)();
@@ -344,6 +356,10 @@ static bool set_load_addr(uintptr_t *load_addr, size_t program_size, uintptr_t l
         uintptr_t try_start = pm_map[i].start << PAGE_SHIFT;
         uintptr_t try_limit = pm_map[i].end   << PAGE_SHIFT;
         if (try_start < lower_limit) try_start = lower_limit;
+#if LOAD_ADDR_ALIGN > PAGE_SIZE
+        // Both of these are multiples of the page size already.
+        try_start = (try_start + (LOAD_ADDR_ALIGN - 1)) & ~(uintptr_t)(LOAD_ADDR_ALIGN - 1);
+#endif
         if (try_start >= upper_limit) break;
         // The whole image, stacks included, must stay below the limit: the other copy tests the memory above it.
         if (program_size > upper_limit - try_start) continue;
@@ -491,6 +507,18 @@ static void global_init(void)
     if (paging_incomplete) {
         trace(0, "WARNING: page table pool exhausted, some address ranges are not mapped");
     }
+#if defined(__powerpc64__)
+    if (fdt_platform.memory_truncated) {
+        trace(0, "WARNING: too many memory ranges in the device tree, some are not tested");
+    }
+    if (fdt_platform.cpus_truncated) {
+        trace(0, "WARNING: too many CPUs in the device tree, some are not used");
+    }
+    if (fdt_platform.exceptions_unusable) {
+        trace(0, "WARNING: the firmware refused to change the exception mode, so an");
+        trace(0, "         exception or uncorrectable memory error will stop the machine");
+    }
+#endif
     if (acpi_config.rsdp_addr != 0) {
         trace(0, "ACPI RSDP (v%u.%u) found in %s at %0*x", acpi_config.ver_maj, acpi_config.ver_min, rsdp_source, 2*sizeof(uintptr_t), acpi_config.rsdp_addr);
         trace(0, "ACPI FADT found at %0*x", 2*sizeof(uintptr_t), acpi_config.fadt_addr);
